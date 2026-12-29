@@ -45,24 +45,27 @@ fn resolve_repo_in_authorized(
     let canonical_root = canonical_dir(registry, &root_line, &cwd.workspace)?;
     let _ = registry.authorize(&canonical_root.local_path);
 
-    let head = match git_stdout_lines(
-        &canonical_root.workspace,
-        &canonical_root.git_path,
-        ["rev-parse", "--abbrev-ref", "HEAD"],
-    )?
-    .into_iter()
-    .next()
-    {
-        Some(h) => h,
-        None => git_stdout_line_opt(
+    let head = match fast_local_head_branch(&canonical_root) {
+        Some(branch) => branch,
+        None => match git_stdout_lines(
             &canonical_root.workspace,
             &canonical_root.git_path,
-            ["symbolic-ref", "--short", "HEAD"],
+            ["rev-parse", "--abbrev-ref", "HEAD"],
         )?
-        .ok_or(GitError::CommandFailed {
-            context: "failed to resolve HEAD",
-            detail: String::new(),
-        })?,
+        .into_iter()
+        .next()
+        {
+            Some(h) => h,
+            None => git_stdout_line_opt(
+                &canonical_root.workspace,
+                &canonical_root.git_path,
+                ["symbolic-ref", "--short", "HEAD"],
+            )?
+            .ok_or(GitError::CommandFailed {
+                context: "failed to resolve HEAD",
+                detail: String::new(),
+            })?,
+        },
     };
 
     let upstream = git_stdout_line_opt(
@@ -77,6 +80,24 @@ fn resolve_repo_in_authorized(
         upstream,
         is_detached: head == "HEAD",
     }))
+}
+
+fn fast_local_head_branch(root: &ResolvedGitDirectory) -> Option<String> {
+    if root.workspace.is_wsl() {
+        return None;
+    }
+    if std::env::var_os("GIT_DIR").is_some() || std::env::var_os("GIT_WORK_TREE").is_some() {
+        return None;
+    }
+    let git_dir = root.local_path.join(".git");
+    if !std::fs::symlink_metadata(&git_dir).is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let raw = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let branch = raw
+        .trim_end_matches(['\r', '\n'])
+        .strip_prefix("ref: refs/heads/")?;
+    (!branch.is_empty()).then(|| branch.to_string())
 }
 
 pub fn panel_snapshot(
@@ -1048,5 +1069,36 @@ mod tests {
             "fatal: your current branch 'main' does not have any commits yet"
         )));
         assert!(!looks_like_no_head(&mk("fatal: pathspec did not match")));
+    }
+
+    #[test]
+    fn fast_local_head_branch_handles_symbolic_detached_and_gitfile() {
+        let dir = tempfile::tempdir().unwrap();
+        let make_root = |path: std::path::PathBuf| ResolvedGitDirectory {
+            workspace: WorkspaceEnv::Local,
+            git_path: path.to_string_lossy().into_owned(),
+            local_path: path,
+        };
+
+        let root = make_root(dir.path().to_path_buf());
+        assert_eq!(fast_local_head_branch(&root), None);
+
+        std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+        std::fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/feat/x\n").unwrap();
+        assert_eq!(fast_local_head_branch(&root), Some("feat/x".to_string()));
+
+        std::fs::write(
+            dir.path().join(".git/HEAD"),
+            "0123456789abcdef0123456789abcdef01234567\n",
+        )
+        .unwrap();
+        assert_eq!(fast_local_head_branch(&root), None);
+
+        let worktree = tempfile::tempdir().unwrap();
+        std::fs::write(worktree.path().join(".git"), "gitdir: /tmp/somewhere\n").unwrap();
+        assert_eq!(
+            fast_local_head_branch(&make_root(worktree.path().to_path_buf())),
+            None
+        );
     }
 }

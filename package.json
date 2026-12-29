@@ -19,7 +19,8 @@
     "test:rust": "cd src-tauri && cargo test --locked",
     "lint:rust": "cd src-tauri && cargo clippy --locked --all-targets --all-features -- -D warnings",
     "verify": "pnpm typecheck && pnpm test && pnpm test:rust && pnpm lint:rust",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "dev:portless": "portless"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.71",
@@ -113,5 +114,6 @@
     "typescript": "~5.8.3",
     "vite": "^7.0.4",
     "vitest": "^2.1.9"
-  }
+  },
+  "portless": "terax"
 }
